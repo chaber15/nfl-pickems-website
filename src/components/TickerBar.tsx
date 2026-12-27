@@ -3,14 +3,14 @@ import { useGames } from "../lib/gamesContext";
 
 /** Scrolling score strip for the selected week. Hidden when there is nothing to show. */
 export function TickerBar() {
-  const { games, loading, error } = useGames();
+  const { games, loading, error, stale } = useGames();
 
   if (games.length === 0 && (!loading || error)) return null;
 
   const items =
     games.length > 0
       ? games.map((g) => {
-          const line = tickerLine(g);
+          const line = tickerLine(g, stale);
           const tone =
             g.status === "final" && g.atsResult === "favorite"
               ? "text-[var(--ticker-green)]"

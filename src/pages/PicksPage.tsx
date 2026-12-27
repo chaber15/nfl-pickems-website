@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CONFIDENCE_BETS_PER_WEEK,
   type UserPick,
@@ -8,6 +8,7 @@ import {
 import { countConfidenceBets, isGameLocked, isPlayoffPhase } from "@shared/scoring";
 import { formatLineLockLabel } from "@shared/lineLock";
 import { toUserPickMap } from "@shared/statsCompute";
+import { ScoreList, ScoreStatus } from "../components/ScoreList";
 import { GameCard } from "../components/game/GameCard";
 import { GameCardSkeleton } from "../components/game/GameCardSkeleton";
 import { ConfidenceBetCounter } from "../components/ConfidenceBetCounter";
@@ -20,7 +21,15 @@ import { useGames, weekKeyOf } from "../lib/gamesContext";
 import { apiSavePick, apiUserPicks, apiWeekPicks, errorMessage } from "../lib/api";
 import { crowdLeanForGame } from "../lib/crowdLean";
 import { pickSideForVenue, weekLineLock, type Venue } from "../lib/gameStatus";
+import { constrainedStartup } from "../lib/startupNetwork";
 import { usePageVisible, useTabReturn } from "../lib/visibility";
+
+// Keep the ballot and its network request off the critical path for scores.
+const PlayoffBallot = lazy(() => import("../components/PlayoffBallot")
+  .then((m) => ({ default: m.PlayoffBallot }))
+  .catch(() => ({ default: () => (
+    <ErrorState compact message="Couldn't load the playoff vote." onRetry={() => window.location.reload()} />
+  ) })));
 
 /** Crowd lean refresh while picks can still change (tab visible only). */
 const CROWD_POLL_FAST_MS = 60_000; // some game kicks off within the next hour
@@ -31,7 +40,7 @@ type PicksState = { key: string | null; picks: Record<string, UserPick>; error: 
 type CrowdState = { key: string | null; players: WeekComparePlayer[]; error: string | null };
 
 export function PicksPage() {
-  const { username } = useAuth();
+  const { username, sessionError } = useAuth();
   const { seasonType, week, ready } = useWeek();
   const gamesCtx = useGames();
   const key = gamesCtx.currentKey;
@@ -85,12 +94,16 @@ export function PicksPage() {
   useEffect(() => {
     setCardErrors({});
     void loadPicks();
-    void loadCrowd();
-  }, [loadPicks, loadCrowd]);
+  }, [loadPicks]);
 
   // Picks and games are shown together only once both belong to the selected week.
   const picksReady = picksState.key === key;
-  const contentReady = ready && !gamesCtx.loading && picksReady;
+  const contentReady = ready && !gamesCtx.loading && !gamesCtx.scoresOnly && picksReady && !picksState.error;
+  const crowdReady = constrainedStartup ? contentReady && gamesCtx.games.length > 0 : ready;
+  useEffect(() => {
+    if (crowdReady) void loadCrowd();
+  }, [crowdReady, loadCrowd]);
+
   const games = contentReady ? gamesCtx.games : [];
   const picks = useMemo(() => (contentReady ? picksState.picks : {}), [contentReady, picksState.picks]);
   const players = crowdState.key === key ? crowdState.players : [];
@@ -129,10 +142,10 @@ export function PicksPage() {
   }, [contentReady, allLocked, games, clockTick, visible, loadCrowd]);
 
   useTabReturn(() => {
-    if (allLocked) return;
-    void loadCrowd();
+    if (allLocked && !picksState.error && !crowdState.error) return;
+    if (crowdReady) void loadCrowd();
     if (savingRef.current.size === 0) void loadPicks();
-  }, contentReady);
+  }, ready);
 
   const phase: WeekPhase = games[0]?.phase ?? (seasonType === 3 ? "wildcard" : "regular");
   const playoffs = isPlayoffPhase(phase);
@@ -273,16 +286,32 @@ export function PicksPage() {
   };
 
   const retryAll = async () => {
-    await Promise.all([gamesCtx.error ? gamesCtx.refresh() : Promise.resolve(), loadPicks()]);
+    await Promise.all([gamesCtx.error || gamesCtx.scoresOnly ? gamesCtx.refresh() : Promise.resolve(), loadPicks()]);
   };
 
   const loadError = gamesCtx.error && gamesCtx.games.length === 0 ? gamesCtx.error : picksState.key === key ? picksState.error : null;
-  const showSkeleton = !loadError && !contentReady;
+  if (gamesCtx.games.length && !contentReady) {
+    const error = loadError ?? gamesCtx.error;
+    return (
+      <div className="mx-auto max-w-xl space-y-4">
+        <ScoreList />
+        {error ? (
+          !sessionError && <ErrorState compact message={error} onRetry={retryAll} />
+        ) : (
+          <p className="text-center text-sm text-muted">
+            {gamesCtx.scoresOnly && !gamesCtx.stale ? "Picks unavailable. Showing scores only." : "Loading picks…"}
+          </p>
+        )}
+      </div>
+    );
+  }
+  const showSkeleton = !loadError && (gamesCtx.loading || !ready);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
       <div className="space-y-3">
         <h2 className="font-display text-3xl sm:text-4xl">Make Your Picks</h2>
+        {(gamesCtx.stale || games.some((g) => g.status === "in_progress")) && <ScoreStatus />}
         {contentReady && games.length > 0 && (
           <>
             <ConfidenceBetCounter count={confCount} phase={phase} />
@@ -320,6 +349,11 @@ export function PicksPage() {
               )}
             </div>
           </>
+        )}
+        {contentReady && username && seasonType === 2 && week === 18 && (
+          <Suspense fallback={<div aria-hidden className="h-20" />}>
+            <PlayoffBallot />
+          </Suspense>
         )}
       </div>
 

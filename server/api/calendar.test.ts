@@ -72,3 +72,20 @@ describe("calendar/current DB fallback", () => {
     }
   });
 });
+
+it("a successful HTTP response with no calendar still falls back to the DB", async () => {
+  mock.method(globalThis, "fetch", async () => Response.json({ events: [] }));
+  const fake = setup({ upcoming: [2, 16] });
+  try {
+    const res = await handleCalendar("calendar/current", event);
+    assert.deepEqual(JSON.parse(res.body), { seasonType: 2, week: 16, source: "db" });
+    const query = fake.queries.find((q) => q.sql.includes('from "games"'));
+    assert.ok(query);
+    assert.ok(query.sql.includes('"games"."status" <>'));
+    assert.ok(query.params.includes("final"));
+  } finally {
+    mock.restoreAll();
+    invalidateActiveSeasonCache();
+    fake.reset();
+  }
+});

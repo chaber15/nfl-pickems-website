@@ -7,7 +7,6 @@ import { WeekSelector } from "./WeekSelector";
 import { ErrorState } from "./ErrorState";
 import { useAuth } from "../lib/authContext";
 import { NFL_LOGO_SRC } from "../lib/teamLogos";
-import { ChangeUsernamePanel } from "./ChangeUsernamePanel";
 import { confirmSwitchUser } from "../lib/confirm";
 
 /** Routes where the week picker doesn't apply. */
@@ -39,15 +38,10 @@ export function AppShell() {
                 <img src={NFL_LOGO_SRC} alt="" className="h-9 w-auto object-contain" />
               </Link>
               {username && (
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold">
-                    Playing as{" "}
-                    <span className="font-mono text-[var(--accent-green)]">{user?.displayName || username}</span>
-                  </p>
-                  <div className="lg:hidden">
-                    <ChangeUsernamePanel compact />
-                  </div>
-                </div>
+                <p className="min-w-0 truncate text-sm font-semibold">
+                  Playing as{" "}
+                  <span className="font-mono text-[var(--accent-green)]">{user?.displayName || username}</span>
+                </p>
               )}
             </div>
             {showWeekSelector && (
@@ -73,7 +67,7 @@ export function AppShell() {
               <div className="mx-auto mb-4 max-w-6xl">
                 <ErrorState
                   compact
-                  message={`${sessionError} You're still signed in — your data will load once the server is back.`}
+                  message="Can’t verify your session. We’ll retry when you reconnect."
                   onRetry={retrySession}
                 />
               </div>

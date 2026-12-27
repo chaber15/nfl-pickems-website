@@ -82,16 +82,16 @@ export function formatResult(game: GameData): string | null {
   return `${formatPick(game, game.atsResult)} covered`;
 }
 
-export function tickerLine(game: GameData): string {
+export function tickerLine(game: GameData, stale = false): string {
+  if (game.status !== "scheduled" && game.awayScore != null && game.homeScore != null) {
+    const label = game.status === "final" ? "Final" : stale ? "Delayed" : "Live";
+    return `${game.awayAbbrev} ${game.awayScore} @ ${game.homeAbbrev} ${game.homeScore} · ${label}`;
+  }
   if (game.spread == null || !game.favoriteSide) {
     return `${game.awayAbbrev} @ ${game.homeAbbrev}`;
   }
   const favAbbrev = game.favoriteSide === "home" ? game.homeAbbrev : game.awayAbbrev;
   const dogAbbrev = game.favoriteSide === "home" ? game.awayAbbrev : game.homeAbbrev;
   const spreadStr = formatSpread(game.spread, "favorite", game.favoriteSide);
-  const score =
-    game.status === "final" && game.awayScore != null && game.homeScore != null
-      ? ` ${game.awayScore}-${game.homeScore}`
-      : "";
-  return `${dogAbbrev} vs ${favAbbrev} ${spreadStr}${score}`;
+  return `${dogAbbrev} vs ${favAbbrev} ${spreadStr}`;
 }

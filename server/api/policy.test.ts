@@ -14,7 +14,7 @@ import { HttpError } from "./errors";
 
 describe("cacheHeadersFor", () => {
   it("public CDN caching for successful slate GETs", () => {
-    for (const path of ["games", "calendar", "calendar/current"]) {
+    for (const path of ["games", "games/scores", "calendar", "calendar/current"]) {
       assert.deepEqual(cacheHeadersFor(path, "GET", 200), {
         "Cache-Control": PUBLIC_BROWSER_CACHE,
         "Netlify-CDN-Cache-Control": PUBLIC_CDN_CACHE,

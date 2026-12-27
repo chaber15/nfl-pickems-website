@@ -9,7 +9,10 @@ import {
   uniqueIndex,
   index,
   pgEnum,
+  primaryKey,
+  check,
 } from "drizzle-orm/pg-core";
+import type { BallotAnswers } from "../../shared/playoffBallot";
 
 export const weekPhaseEnum = pgEnum("week_phase", [
   "preseason",
@@ -65,6 +68,25 @@ export const seasons = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex("seasons_year_idx").on(t.year)],
+);
+
+export const playoffBallots = pgTable(
+  "playoff_ballots",
+  {
+    seasonId: uuid("season_id")
+      .notNull()
+      .references(() => seasons.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    standings: text("standings").$type<BallotAnswers["standings"]>().notNull(),
+    scoring: text("scoring").$type<BallotAnswers["scoring"]>().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.seasonId, t.userId] }),
+    check("playoff_ballots_standings_check", sql`${t.standings} in ('combined', 'separate')`),
+    check("playoff_ballots_scoring_check", sql`${t.scoring} in ('points', 'confidence', 'weighted')`),
+  ],
 );
 
 export const weeks = pgTable(

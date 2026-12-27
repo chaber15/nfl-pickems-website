@@ -40,30 +40,24 @@ export function TeamPanel({
 
   return (
     <div
-      className={`flex min-w-0 flex-1 rounded-xl ${panelClass} ${
+      className={`flex min-w-0 flex-col items-center gap-1 rounded-xl text-center ${panelClass} ${
         fillMatchup
-          ? "flex-col items-center gap-1 p-2 text-center sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-4 sm:py-3"
-          : "flex-col items-center gap-1 p-1 text-center"
+          ? "px-1.5 py-2 sm:flex-row sm:justify-between sm:gap-3 sm:px-4 sm:py-3"
+          : "p-1"
       }`}
     >
-      <div className={`flex min-w-0 flex-col items-center gap-1 ${fillMatchup ? "sm:flex-1 sm:flex-row sm:gap-3" : ""}`}>
-        <TeamLogo abbrev={abbrev} name={name} size={showScores ? 44 : 56} />
-        <div className={`min-w-0 text-center ${fillMatchup ? "w-full sm:flex-1" : "w-full"}`}>
-          <p
-            className={`font-bold leading-tight ${
-              fillMatchup ? "w-full truncate text-sm sm:whitespace-normal sm:text-base" : "w-full truncate text-sm"
-            }`}
-          >
-            {name}
-          </p>
-          <p className="font-mono text-xs text-[var(--text-muted)]">
-            {record ?? `${abbrev} · ${venue}`}
-          </p>
-        </div>
+      <TeamLogo abbrev={abbrev} name={name} size={showScores ? 44 : 56} />
+      <div className={`w-full min-w-0 wrap-anywhere ${fillMatchup ? "sm:w-auto sm:flex-1" : ""}`}>
+        <p className={`text-sm leading-tight font-bold ${fillMatchup ? "sm:text-base" : ""}`}>
+          {name}
+        </p>
+        <p className="font-mono text-xs text-[var(--text-muted)]">
+          {record ?? `${abbrev} · ${venue}`}
+        </p>
       </div>
       {showScores && (
         <span
-          className={`font-mono text-2xl font-bold tabular-nums sm:text-3xl ${toneText(atsTone, "")}`}
+          className={`mt-auto shrink-0 font-mono text-2xl font-bold tabular-nums sm:mt-0 sm:text-3xl ${toneText(atsTone, "")}`}
         >
           {score}
         </span>

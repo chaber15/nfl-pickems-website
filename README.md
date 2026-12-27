@@ -28,6 +28,7 @@ Open http://localhost:5173, enter a username, and make picks. `npm run dev:full 
 | `DATABASE_URL` | Yes | Neon Postgres connection string (dev branch locally, production only in Netlify) |
 | `ADMIN_PIN` | For admin | Passphrase (≥10 chars) that unlocks the Admin page for admins |
 | `SUPER_ADMIN_PIN` | For super admin | Separate passphrase (≥10 chars) known only to the owner; unlocks super-admin powers |
+| `BALLDONTLIE_API_KEY` | No | Server-only key for the optional [NFL Games feed](https://nfl.balldontlie.io/#games) during ESPN outages |
 | `ALLOW_FACTORY_RESET` | No | Set to `true` only while you intend to run a factory reset; leave unset otherwise |
 
 ## Accounts & admin
@@ -57,7 +58,7 @@ Schema changes are **not** applied by the build. For a release that changes `ser
 
 1. Create a fresh Neon branch from `main` as a backup/snapshot.
 2. Apply the (additive) schema change to production — review the SQL first.
-3. Deploy:
+3. Deploy from this computer with the Netlify CLI. Pushing to GitHub does not publish the site.
 
 ```bash
 npx netlify deploy --build            # draft URL to smoke-test
@@ -74,7 +75,35 @@ One hourly function (`netlify/functions/sync-espn.ts`, logic in `server/espn/sch
 - Otherwise one query decides whether ESPN work is due: a game has kicked off and isn't final, a game kicks off within the hour, or lines need refreshing before the Wednesday 8am ET lock.
 - Adds any newly earned badges when a week becomes fully final (add-only: it never removes a badge).
 
-Pages also trigger a sync on read (throttled to once per 5 minutes) while games are live, so anyone watching gets near-live scores on any day.
+### Live scores and outages
+
+See the [score availability audit](docs/score-audit.md) for findings, timings and test coverage.
+
+The hourly job handles the full schedule, lines and corrections. The browser loads `GET /api/games` once per week selection, then uses `GET /api/games/scores` for small score and clock updates. A changed schedule, team, line or set of game IDs triggers a fresh full read. Both endpoints share the same refresh work.
+
+| Situation | Visible browser | Minimum age before refreshing an active game from ESPN |
+|---|---|---|
+| Live game or recent kickoff | 15 seconds | 10 seconds |
+| Last two minutes of either half or overtime | 5 seconds | 4 seconds |
+| Upcoming games only | 60 seconds | Refreshes can start 10 minutes before kickoff |
+| All games final | No regular score polling | Hourly job handles corrections |
+
+A live response can stay at the CDN for 3 seconds. Concurrent reads for the same week share one request within each function instance. These intervals govern checks only. ESPN and the network can introduce additional delay. During ordinary play the clock can count down locally for up to 15 seconds. The app uses the reported clock during stoppages, repeated readings, the final two minutes of either half, overtime and stale responses.
+
+- **ESPN slow or unavailable.** An existing slate uses one scoreboard request with a 2-second timeout and no odds lookups. The API keeps the stored scores of missing or incomplete games. The displayed time reflects the oldest active ESPN check. The calendar can use the database, including an unfinished game that has already kicked off.
+- **Optional second feed.** Set `BALLDONTLIE_API_KEY` in the Netlify Functions environment and redeploy to enable it. When ESPN refreshes fail, the server checks for newer scores with matching teams and kickoff times. Backup results are labeled and cannot change the database, betting lines or grades. A backup final stays provisional until ESPN confirms it. Without a key, the stored scores still work.
+- **Database or picks unavailable.** The browser can show the public scoreboard independently of personal picks. Direct ESPN results are read-only. A failed picks request cannot mark the player as having missed games.
+- **Poor cellular or offline.** On slow connections the app uses system fonts and team abbreviations and defers lower-priority requests. After a successful online visit, the production service worker caches the HTML and startup assets needed for scores. The browser keeps public game snapshots by week for up to seven days. An offline reload needs a saved week and a browser that retained the site data. The service worker never caches API responses or queues picks or votes. The app checks again on reconnect and return to the tab.
+
+The `@` on a game card or compact score row opens Google with the two team names and Eastern game date. The query excludes player information and picks.
+
+To verify offline behavior, open a production build over HTTPS or localhost, load a populated week and wait for the service worker to activate. Switch the browser offline and reload. Confirm the saved time is visible, the clock is still and the picks controls are absent. Switch to an uncached week and check that no previous scores appear under the new week. Return to the saved week and reconnect to check recovery.
+
+### Week 18 playoff vote
+
+For an existing database, apply [the ballot table SQL](scripts/sql/playoff-ballot.sql) before releasing the voting card. New databases get the same table from the Drizzle schema. The build does not run migrations.
+
+Signed-in players can vote from **Picks → Week 18** of the regular season. Each account gets one editable ballot per active season. Both answers are required. The card shows aggregate results after voting. The [ballot](docs/playoff-ballot.md) sets no closing time and the vote does not change grading or standings automatically.
 
 ## Features
 

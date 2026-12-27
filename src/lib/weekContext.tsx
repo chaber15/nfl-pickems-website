@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { lastWeek, rememberWeek } from "./scoreCache";
 import { apiCalendarCurrent } from "./api";
 import { DEFAULT_SEASON_TYPE, DEFAULT_WEEK } from "@shared/types";
 import {
@@ -53,7 +54,7 @@ export function WeekProvider({ children }: { children: ReactNode }) {
 
   const fromUrl = useMemo(() => weekFromSearch(location.search), [location.search]);
   const initialUrlRef = useRef(fromUrl);
-  const [sel, setSel] = useState<WeekSel>(() => initialUrlRef.current ?? fallbackDefaultWeek());
+  const [sel, setSel] = useState<WeekSel>(() => initialUrlRef.current ?? lastWeek() ?? fallbackDefaultWeek());
   const [ready, setReady] = useState(initialUrlRef.current != null);
   const [needsWeekChoice, setNeedsWeekChoice] = useState(false);
   /** Once the user (or a shared link) chooses a week, the auto-detected default must not override it. */
@@ -64,25 +65,44 @@ export function WeekProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (chosenRef.current) return;
     let cancelled = false;
-    (async () => {
+    let retryTimer: number | undefined;
+    let inFlight = false;
+    const detect = async () => {
+      if (inFlight || chosenRef.current) return;
+      window.clearTimeout(retryTimer);
+      inFlight = true;
       let next: WeekSel;
       let failed = false;
       try {
         const current = await apiCalendarCurrent();
         next = clampToAvailableWeek(current.seasonType, current.week);
       } catch {
-        next = fallbackDefaultWeek();
+        next = lastWeek() ?? fallbackDefaultWeek();
         failed = true;
       }
-      if (cancelled) return;
-      if (!chosenRef.current) {
-        setSel(next);
-        if (failed) setNeedsWeekChoice(true);
+      inFlight = false;
+      if (cancelled || chosenRef.current) return;
+      setSel(next);
+      setNeedsWeekChoice(failed);
+      if (failed) retryTimer = window.setTimeout(retry, 30_000);
+      else {
+        rememberWeek(next);
+        window.removeEventListener("online", retry);
+        document.removeEventListener("visibilitychange", retry);
       }
       setReady(true);
-    })();
+    };
+    const retry = () => {
+      if (document.visibilityState === "visible") void detect();
+    };
+    void detect();
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", retry);
     return () => {
       cancelled = true;
+      window.clearTimeout(retryTimer);
+      document.removeEventListener("visibilitychange", retry);
+      window.removeEventListener("online", retry);
     };
   }, []);
 
@@ -97,7 +117,7 @@ export function WeekProvider({ children }: { children: ReactNode }) {
       setNeedsWeekChoice(false);
       return;
     }
-    if (!ready || WEEKLESS_PATHS.has(location.pathname)) return;
+    if (!ready || needsWeekChoice || WEEKLESS_PATHS.has(location.pathname)) return;
     if (sameWeek(fromUrl, sel)) {
       syncedRef.current = sel;
       return;
@@ -110,7 +130,7 @@ export function WeekProvider({ children }: { children: ReactNode }) {
       { pathname: location.pathname, search: `?${params.toString()}`, hash: location.hash },
       { replace: true },
     );
-  }, [fromUrl, sel, ready, location.pathname, location.search, location.hash, navigate]);
+  }, [fromUrl, sel, ready, needsWeekChoice, location.pathname, location.search, location.hash, navigate]);
 
   const setWeekSelection = useCallback((nextSeasonType: number, nextWeek: number) => {
     chosenRef.current = true;

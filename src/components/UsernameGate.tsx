@@ -3,6 +3,8 @@ import { USERNAME_PATTERN } from "@shared/userDisplay";
 import { ApiError, errorMessage } from "../lib/api";
 import { useAuth } from "../lib/authContext";
 import { NFL_LOGO_SRC } from "../lib/teamLogos";
+import { ScoreList } from "./ScoreList";
+import { useGames } from "../lib/gamesContext";
 import { ErrorState } from "./ErrorState";
 
 function friendlyLoginError(err: unknown): string {
@@ -17,11 +19,21 @@ function friendlyLoginError(err: unknown): string {
 
 export function UsernameGate({ children }: { children: ReactNode }) {
   const { username, loading, login, sessionError, retrySession } = useAuth();
+  const { games } = useGames();
   const [input, setInput] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   /** Name that doesn't exist yet — ask before creating (typo protection). */
   const [confirmName, setConfirmName] = useState<string | null>(null);
+
+  if (games.length && (loading || (sessionError && !username))) {
+    return (
+      <main className="mx-auto max-w-xl space-y-4 px-4 py-6">
+        <ScoreList />
+        {sessionError && <ErrorState compact message={sessionError} onRetry={retrySession} />}
+      </main>
+    );
+  }
 
   if (loading) {
     return (

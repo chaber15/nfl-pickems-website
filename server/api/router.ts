@@ -4,6 +4,7 @@ import { errorToResponse } from "./errors";
 import { getHeader, json, requireUser, type ApiResponse } from "./http";
 import { cacheHeadersFor, isOriginAllowed } from "./policy";
 import { handleAuth } from "./auth";
+import { handleBallot } from "./ballot";
 import { handleGames, handleCalendar } from "./games";
 import { handlePicks, handleUserPicks, handleWeekPicks } from "./picks";
 import { handleLeaderboard } from "./leaderboard";
@@ -19,7 +20,9 @@ export function apiPath(event: Pick<HandlerEvent, "path" | "queryStringParameter
 }
 
 async function dispatch(path: string, event: HandlerEvent): Promise<ApiResponse> {
-  if (path === "games" && event.httpMethod === "GET") return await handleGames(event);
+  if ((path === "games" || path === "games/scores") && event.httpMethod === "GET") {
+    return await handleGames(event, path === "games/scores");
+  }
   if (path.startsWith("calendar")) return await handleCalendar(path, event);
 
   if (!hasDatabase()) {
@@ -30,6 +33,9 @@ async function dispatch(path: string, event: HandlerEvent): Promise<ApiResponse>
   }
 
   if (path.startsWith("auth")) return await handleAuth(path, event);
+  if (path === "ballot" && (event.httpMethod === "GET" || event.httpMethod === "POST")) {
+    return await handleBallot(event);
+  }
   if (path === "picks/week" && event.httpMethod === "GET") return await handleWeekPicks(event);
   if (path === "picks") {
     if (event.httpMethod === "GET") return await handleUserPicks(event);
@@ -74,6 +80,7 @@ export async function routeApiRequest(event: HandlerEvent): Promise<ApiResponse>
         event.httpMethod,
         response.statusCode,
         response.headers?.["X-Pickems-Source"],
+        path === "games" && event.queryStringParameters?.fresh === "1",
       ),
     },
   };

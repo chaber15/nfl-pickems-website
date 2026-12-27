@@ -1,6 +1,7 @@
 import type { GameData } from "./types";
 import { computeAtsResult, parseAmericanOdds } from "./scoring";
 import { sortGamesLiveFirstThenChronological } from "./gameOrder";
+import { clockStoppageFromDetail, isPeriodBreak, parseClockToSeconds } from "./liveClock";
 import { clampToAvailableWeek, isAfterTuesdayNoonEt, nextAvailableWeek, phaseFor } from "./weekUtils";
 
 const SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard";
@@ -45,6 +46,15 @@ interface EspnSideOdds {
   };
 }
 
+interface EspnLastPlay {
+  type?: { text?: string };
+  text?: string;
+  scoringPlay?: boolean;
+  scoreValue?: number;
+  period?: { number?: number };
+  clock?: { displayValue?: string };
+}
+
 interface EspnEvent {
   id: string;
   date: string;
@@ -53,6 +63,7 @@ interface EspnEvent {
     date: string;
     competitors?: EspnTeam[];
     odds?: EspnOddsBlock[];
+    situation?: { lastPlay?: EspnLastPlay };
     status?: {
       period?: number;
       displayClock?: string;
@@ -84,6 +95,8 @@ export interface ScoreboardResult {
 }
 
 export interface ScoreboardOptions {
+  /** Shorter deadline for interactive requests with a stored fallback. */
+  timeoutMs?: number;
   /** Look up juice via the odds API when the scoreboard embed is incomplete (default true). */
   withOddsFallback?: boolean;
   /**
@@ -188,23 +201,42 @@ export function mapStatus(
 }
 
 const OT_PATTERN = /\bOT\b|\bovertime\b/i;
+const SCORING_PLAY_TYPES = new Set([
+  "touchdown",
+  "passing touchdown",
+  "rushing touchdown",
+  "receiving touchdown",
+  "kickoff return touchdown",
+  "punt return touchdown",
+  "interception return touchdown",
+  "fumble return touchdown",
+  "fumble recovery touchdown",
+  "field goal good",
+  "extra point good",
+  "safety",
+]);
 
 function liveStatusDetail(
   name?: string,
   period?: number | null,
   shortDetail?: string,
   description?: string,
+  detail?: string,
 ): string | null {
   if (name === "STATUS_HALFTIME") return "Halftime";
   if (name === "STATUS_END_PERIOD" || name === "STATUS_END_OF_PERIOD") {
     if (period === 2) return "Halftime";
     if (period != null && period >= 5) return "End of OT";
     if (period != null) return `End of Q${period}`;
-    return shortDetail ?? description ?? "End of period";
+    return shortDetail ?? detail ?? description ?? "End of period";
   }
-  if (period != null && period >= 5) return "OT";
-  if (shortDetail && /halftime/i.test(shortDetail)) return "Halftime";
-  if (shortDetail && OT_PATTERN.test(shortDetail)) return "OT";
+  const reported = [shortDetail, detail, description];
+  const periodBreak = reported.find(isPeriodBreak);
+  if (periodBreak) {
+    if (/half[ -]?time/i.test(periodBreak)) return "Halftime";
+    return periodBreak.slice(periodBreak.search(/\bend of\b/i));
+  }
+  if (name === "STATUS_OVERTIME" || (period ?? 0) >= 5 || reported.some((text) => OT_PATTERN.test(text ?? ""))) return "OT";
   return shortDetail ?? description ?? null;
 }
 
@@ -220,6 +252,7 @@ export function statusDetailFor(
   period: number | null,
   shortDetail?: string,
   description?: string,
+  detail?: string,
 ): string | null {
   const notPlayed =
     (name != null && NOT_PLAYED_STATUS_NAMES.has(name)) ||
@@ -227,12 +260,46 @@ export function statusDetailFor(
   if (notPlayed) {
     return description?.trim() || shortDetail?.trim() || prettyStatusName(name!);
   }
-  return liveStatusDetail(name, period, shortDetail, description);
+  return liveStatusDetail(name, period, shortDetail, description, detail);
+}
+
+/** Infer a stoppage from the last play already on the scoreboard. */
+function lastPlayStoppage(play: EspnLastPlay | undefined, period: number | null, displayClock: string | null): string | null {
+  if (!play || (period != null && play.period?.number != null && play.period.number !== period)) return null;
+  const seconds = parseClockToSeconds(displayClock);
+  const playSeconds = parseClockToSeconds(play.clock?.displayValue);
+  if (playSeconds != null && seconds != null && playSeconds !== seconds) return null;
+
+  const type = typeof play.type?.text === "string" ? play.type.text.trim() : "";
+  const text = typeof play.text === "string" ? play.text.trim() : "";
+  const explicit = clockStoppageFromDetail(type) ?? clockStoppageFromDetail(text);
+  if (explicit === "Review") {
+    return /\b(?:confirmed|stands|upheld|overturned|reversed|completed)\b/i.test(text) ? null : "Review";
+  }
+  if (explicit === "Timeout" || explicit === "Injury timeout" || explicit === "Two-minute warning" ||
+      explicit === "Delay") return explicit;
+  if (/^time[ -]?out\b/i.test(text)) return "Timeout";
+  if (/^(?:the )?(?:referee|replay official) is reviewing\b/i.test(text)) return "Review";
+
+  // The ruling and clock restart can differ when a play includes a penalty or reversal.
+  if (/penalty/i.test(type) || /\b(?:penalty|no play|overturned|reversed|nullified|negated)\b/i.test(text)) return null;
+  const scoringText = /,\s*(?:touchdown|safety)[.!]$/i.test(text) || /\b(?:field goal|extra point) is good(?:[.,!]|$)/i.test(text);
+  if (play.scoringPlay === true || (typeof play.scoreValue === "number" && play.scoreValue > 0) || explicit === "Scoring play" ||
+      SCORING_PLAY_TYPES.has(type.toLowerCase()) || scoringText) return "Scoring play";
+  if (explicit === "Incomplete pass" || /^(?:qb )?spike$/i.test(type) ||
+      ((!type || /^pass$/i.test(type)) && /\b(?:pass incomplete|spiked the ball to stop the clock)\b/i.test(text))) return "Incomplete pass";
+
+  // A runner going out of bounds holds the clock until the snap only late in a half.
+  if (seconds != null && ((period === 2 && seconds <= 120) || (period === 4 && seconds < 300)) &&
+      /^(?:rush|run|pass reception|pass completion)$/i.test(type) &&
+      /\b(?:ran|pushed|forced|stepped|went) (?:ob|out of bounds) at\b/i.test(text) &&
+      !/\b(?:fumbles?|fumbled|forward progress)\b/i.test(text)) return "Out of bounds";
+  return null;
 }
 
 /** Finite number or null (ESPN sometimes sends "" / "-" / garbage). */
 function finiteOrNull(value: unknown): number | null {
-  if (value == null || value === "") return null;
+  if (value == null || (typeof value === "string" && !value.trim())) return null;
   const n = typeof value === "number" ? value : Number(String(value).trim());
   return Number.isFinite(n) ? n : null;
 }
@@ -285,11 +352,13 @@ export function extractOdds(oddsBlock: EspnOddsBlock | undefined): {
   };
 }
 
-async function fetchOddsFallback(eventId: string, competitionId: string): Promise<EspnOddsBlock | null> {
+async function fetchOddsFallback(eventId: string, competitionId: string, deadline: number | null): Promise<EspnOddsBlock | null> {
+  const remaining = () => deadline == null ? ESPN_FETCH_TIMEOUT_MS : Math.min(ESPN_FETCH_TIMEOUT_MS, deadline - Date.now());
   try {
     const data = await fetchJson<{ items?: Array<EspnOddsBlock & { $ref?: string }> }>(
       `${ODDS_URL}/${eventId}/competitions/${competitionId}/odds`,
       "ESPN odds",
+      remaining(),
     );
     const item = data.items?.[0];
     if (!item) return null;
@@ -298,8 +367,8 @@ async function fetchOddsFallback(eventId: string, competitionId: string): Promis
       return item;
     }
     const ref = item.$ref?.replace(/^http:\/\//, "https://");
-    if (!ref) return null;
-    return await fetchJson<EspnOddsBlock>(ref, "ESPN odds detail");
+    if (!ref || remaining() <= 0) return null;
+    return await fetchJson<EspnOddsBlock>(ref, "ESPN odds detail", remaining());
   } catch {
     return null;
   }
@@ -333,8 +402,19 @@ export function parseEvent(event: EspnEvent, oddsBlock?: EspnOddsBlock | null): 
   const statusType = comp.status?.type;
   const statusName = statusType?.name;
   const period = finiteOrNull(comp.status?.period);
-  const displayClock = comp.status?.displayClock ?? null;
+  const displayClock = typeof comp.status?.displayClock === "string" ? comp.status.displayClock : null;
   const status = mapStatus(statusName, statusType?.completed, statusType?.state);
+  let statusDetail = statusDetailFor(
+    statusName, statusType?.state, period, statusType?.shortDetail, statusType?.description, statusType?.detail,
+  );
+  if (status === "in_progress" && !isPeriodBreak(statusDetail)) {
+    const stoppage = [statusName && prettyStatusName(statusName), statusType?.shortDetail, statusType?.detail, statusType?.description]
+      .map(clockStoppageFromDetail)
+      .find(Boolean) ?? (statusName == null || LIVE_STATUS_NAMES.has(statusName)
+        ? lastPlayStoppage(comp.situation?.lastPlay, period, displayClock)
+        : null);
+    if (stoppage) statusDetail = statusDetail === "OT" ? `OT · ${stoppage}` : stoppage;
+  }
 
   const game: GameData = {
     id: event.id,
@@ -356,13 +436,7 @@ export function parseEvent(event: EspnEvent, oddsBlock?: EspnOddsBlock | null): 
     homeScore: parseScore(home.score),
     period,
     displayClock,
-    statusDetail: statusDetailFor(
-      statusName,
-      statusType?.state,
-      period,
-      statusType?.shortDetail,
-      statusType?.description,
-    ),
+    statusDetail,
     weekNumber,
     seasonType,
     phase: phaseFor(seasonType, weekNumber),
@@ -408,6 +482,7 @@ export async function buildBoard(
   const oddsDeadlineAt = opts.oddsDeadlineMs != null ? startedAt + opts.oddsDeadlineMs : null;
   const events = (data.events ?? []).filter((e) => e?.id && e.competitions?.[0]);
   const resolvedType = data.season?.type ?? requestedSeasonType;
+  const resolvedWeek = data.week?.number ?? requestedWeek;
 
   let skip = new Set<string>();
   if (opts.skipOddsFallback && events.length > 0) {
@@ -421,14 +496,19 @@ export async function buildBoard(
     const comp = event.competitions![0]!;
     const embedded = comp.odds?.[0];
     if (!withFallback || skip.has(event.id) || !needsOddsFallback(embedded)) return embedded ?? null;
-    if (oddsDeadlineAt != null && Date.now() > oddsDeadlineAt) return embedded ?? null;
-    return (await fetchOddsFallback(event.id, comp.id ?? event.id)) ?? embedded ?? null;
+    if (oddsDeadlineAt != null && Date.now() >= oddsDeadlineAt) return embedded ?? null;
+    return (await fetchOddsFallback(event.id, comp.id ?? event.id, oddsDeadlineAt)) ?? embedded ?? null;
   });
 
   const games: GameData[] = [];
   events.forEach((event, i) => {
     try {
-      const game = parseEvent(event, oddsBlocks[i]);
+      // Reject events for another slate. An event may omit metadata supplied by its board.
+      if ((event.season?.type ?? resolvedType) !== resolvedType ||
+          (event.week?.number ?? resolvedWeek) !== resolvedWeek) return;
+      const game = parseEvent({
+        ...event, season: { type: resolvedType }, week: { number: resolvedWeek },
+      }, oddsBlocks[i]);
       if (game) games.push(game);
     } catch (err) {
       console.error(`ESPN event ${event.id} skipped:`, err);
@@ -438,7 +518,7 @@ export async function buildBoard(
   return {
     games: sortGamesLiveFirstThenChronological(games),
     seasonType: resolvedType,
-    week: data.week?.number ?? requestedWeek,
+    week: resolvedWeek,
     seasonYear: seasonYearFromScoreboard(data, resolvedType),
   };
 }
@@ -452,30 +532,25 @@ export async function fetchScoreboard(
   const data = await fetchJson<EspnScoreboard>(
     `${SCOREBOARD_URL}?seasontype=${seasonType}&week=${week}`,
     "ESPN scoreboard",
+    opts.timeoutMs,
   );
+  if (!Array.isArray(data.events) || (data.season?.type ?? seasonType) !== seasonType ||
+      (data.week?.number ?? week) !== week) {
+    throw new Error("Invalid or mismatched ESPN scoreboard");
+  }
   return buildBoard(data, seasonType, week, opts, startedAt);
 }
 
 /** ESPN's current slate — one scoreboard download (the default endpoint is the current week). */
 export async function fetchCurrentScoreboard(opts: ScoreboardOptions = {}): Promise<ScoreboardResult> {
   const startedAt = Date.now();
-  const data = await fetchJson<EspnScoreboard>(SCOREBOARD_URL, "ESPN scoreboard");
-  return buildBoard(data, data.season?.type ?? 2, data.week?.number ?? 1, opts, startedAt);
-}
-
-/** Detect current NFL week from ESPN calendar (no week params). */
-export async function detectCurrentWeek(): Promise<{
-  seasonType: number;
-  week: number;
-  seasonYear: number;
-}> {
-  const data = await fetchJson<EspnScoreboard>(SCOREBOARD_URL, "ESPN scoreboard");
-  const seasonType = data.season?.type ?? 2;
-  return {
-    seasonType,
-    week: data.week?.number ?? 1,
-    seasonYear: seasonYearFromScoreboard(data, seasonType),
-  };
+  const data = await fetchJson<EspnScoreboard>(SCOREBOARD_URL, "ESPN scoreboard", opts.timeoutMs);
+  const seasonType = data.season?.type;
+  if (!Array.isArray(data.events) || seasonType == null || !Number.isInteger(seasonType) ||
+      (seasonType !== 4 && !Number.isInteger(data.week?.number))) {
+    throw new Error("Missing ESPN calendar");
+  }
+  return buildBoard(data, seasonType, data.week?.number ?? 1, opts, startedAt);
 }
 
 /**
@@ -483,14 +558,19 @@ export async function detectCurrentWeek(): Promise<{
  * next slate once the ESPN week is fully final (ESPN often lags after MNF).
  * Status-only lookups — never fetches odds.
  */
-export async function resolveCurrentPickemsWeek(now = new Date()): Promise<{
+export async function resolveCurrentPickemsWeek(now = new Date(), budgetMs?: number): Promise<{
   seasonType: number;
   week: number;
   seasonYear: number;
   /** ESPN's unclamped `season.type` (1 preseason, 2 regular, 3 post, 4 off) — before clamping. */
   rawSeasonType: number;
 }> {
-  const current = await detectCurrentWeek();
+  const deadline = budgetMs == null ? Infinity : Date.now() + budgetMs;
+  const options = () => ({
+    withOddsFallback: false,
+    timeoutMs: Math.max(1, Math.min(ESPN_FETCH_TIMEOUT_MS, deadline - Date.now())),
+  });
+  const current = await fetchCurrentScoreboard(options());
   const rawSeasonType = current.seasonType;
   let seasonType = current.seasonType;
   let week = current.week;
@@ -503,7 +583,9 @@ export async function resolveCurrentPickemsWeek(now = new Date()): Promise<{
   }
 
   try {
-    const board = await fetchScoreboard(seasonType, week, { withOddsFallback: false });
+    const board = seasonType === current.seasonType && week === current.week
+      ? current
+      : await fetchScoreboard(seasonType, week, options());
     const games = board.games;
     const finished =
       games.length === 0 ||
@@ -517,7 +599,7 @@ export async function resolveCurrentPickemsWeek(now = new Date()): Promise<{
       return { seasonType, week, seasonYear: current.seasonYear, rawSeasonType };
     }
 
-    const nextBoard = await fetchScoreboard(next.seasonType, next.week, { withOddsFallback: false });
+    const nextBoard = await fetchScoreboard(next.seasonType, next.week, options());
     if (nextBoard.games.length > 0) {
       return {
         seasonType: next.seasonType,

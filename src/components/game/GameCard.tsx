@@ -17,6 +17,7 @@ import {
 } from "../../lib/gameStatus";
 import { toneBorder } from "../../lib/tone";
 import { CrowdLean } from "./CrowdLean";
+import { MatchupLink } from "./MatchupLink";
 import { PickButton } from "./PickButton";
 import { StatusPills } from "./StatusPills";
 import { TeamPanel } from "./TeamPanel";
@@ -93,9 +94,7 @@ export function GameCard({
         <StatusPills game={game} liveLabel={liveLabel} gradeLabel={gradeLabel} liveTone={resultTone} />
       </div>
 
-      <div
-        className={`mb-4 flex gap-2 sm:gap-3 ${fillMatchup ? "items-stretch" : "items-center justify-center gap-3 sm:gap-4"}`}
-      >
+      <div className="mb-4 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-1 sm:gap-3">
         <TeamPanel
           game={game}
           venue="away"
@@ -104,9 +103,7 @@ export function GameCard({
           atsTone={venueAtsTone(game, "away", ats)}
           picked={pickVenue === "away"}
         />
-        <div className="flex shrink-0 flex-col items-center justify-center gap-1 px-0.5">
-          <span className="font-display text-2xl text-[var(--text-muted)]">@</span>
-        </div>
+        <MatchupLink game={game} className="font-display text-2xl" />
         <TeamPanel
           game={game}
           venue="home"
@@ -124,7 +121,7 @@ export function GameCard({
       )}
 
       {locked && pick && (
-        <p className="mb-4 rounded-2xl border-2 border-[var(--border-card)] bg-[var(--bg-card-elevated)] px-4 py-3 text-sm font-bold sm:font-semibold">
+        <p className="mb-4 rounded-2xl border-2 border-[var(--border-card)] bg-[var(--bg-card-elevated)] px-4 py-3 text-sm font-bold wrap-anywhere sm:font-semibold">
           Your pick: {formatPick(game, pick)}
           {isConfidence && <Star size={14} weight="fill" className="ml-1 inline text-[var(--accent-gold)]" />}
         </p>

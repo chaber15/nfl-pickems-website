@@ -2,28 +2,30 @@ import { HttpError } from "./errors";
 import { isValidPickemsWeek } from "../../shared/weekUtils";
 
 /** Public, CDN-cacheable read endpoints (no per-user data). */
-const PUBLIC_CACHEABLE_PATHS = new Set(["games", "calendar", "calendar/current"]);
+const PUBLIC_CACHEABLE_PATHS = new Set(["games", "games/scores", "calendar", "calendar/current"]);
 
 export const PUBLIC_CDN_CACHE = "public, s-maxage=60, stale-while-revalidate=120";
+export const LIVE_CDN_CACHE = "public, s-maxage=3";
 export const PUBLIC_BROWSER_CACHE = "public, max-age=0, must-revalidate";
 export const PRIVATE_NO_STORE = "private, no-store";
 
 /**
  * Cache headers for a response. Only successful GETs of the public slate
- * endpoints are cacheable (Netlify CDN, 60s); everything else is private.
+ * endpoints are cacheable (3s during play, 60s otherwise); everything else is private.
  */
 export function cacheHeadersFor(
   path: string,
   method: string,
   statusCode: number,
   source?: string,
+  fresh = false,
 ): Record<string, string> {
   // ESPN-/DB-fallback answers are never CDN-cached: a CDN copy could outlive the fallback.
-  if (source === "espn" || source === "db-fallback") return { "Cache-Control": PRIVATE_NO_STORE };
+  if (fresh || source === "espn" || source === "db-fallback") return { "Cache-Control": PRIVATE_NO_STORE };
   if (method === "GET" && statusCode === 200 && PUBLIC_CACHEABLE_PATHS.has(path)) {
     return {
       "Cache-Control": PUBLIC_BROWSER_CACHE,
-      "Netlify-CDN-Cache-Control": PUBLIC_CDN_CACHE,
+      "Netlify-CDN-Cache-Control": source === "live" ? LIVE_CDN_CACHE : PUBLIC_CDN_CACHE,
     };
   }
   return { "Cache-Control": PRIVATE_NO_STORE };

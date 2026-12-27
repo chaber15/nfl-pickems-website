@@ -37,7 +37,7 @@ export function PickButton({
       aria-pressed={selected}
       aria-busy={busy || undefined}
       onClick={onClick}
-      className={`flex min-h-14 w-full flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-3 py-3 text-center transition-colors transition-transform ${
+      className={`flex min-h-14 w-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-2 py-3 text-center transition-colors transition-transform sm:px-3 ${
         selected
           ? "border-[var(--accent-fill)] bg-[var(--accent-fill)] text-[var(--on-fill)]"
           : isFavorite
@@ -58,7 +58,7 @@ export function PickButton({
         {venueLabel}
         {isFavorite && <span className={selected ? "" : " text-[var(--accent-blue)]"}> · FAV</span>}
       </span>
-      <span className="w-full truncate text-sm font-semibold leading-tight">
+      <span className="w-full text-sm leading-tight font-semibold wrap-anywhere">
         {location}
       </span>
       {spread && <span className="font-mono text-base font-bold">{spread}</span>}

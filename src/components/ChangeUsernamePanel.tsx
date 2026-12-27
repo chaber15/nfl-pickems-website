@@ -3,7 +3,7 @@ import { USERNAME_PATTERN } from "@shared/userDisplay";
 import { useAuth } from "../lib/authContext";
 
 /** Lets the signed-in user rename their login username (unique). */
-export function ChangeUsernamePanel({ compact = false }: { compact?: boolean }) {
+export function ChangeUsernamePanel() {
   const { username, changeUsername } = useAuth();
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState(username ?? "");
@@ -45,11 +45,7 @@ export function ChangeUsernamePanel({ compact = false }: { compact?: boolean }) 
       <button
         type="button"
         onClick={start}
-        className={
-          compact
-            ? "-my-2 inline-flex min-h-11 items-center text-xs font-semibold text-[var(--accent-blue)] underline-offset-2 hover:underline"
-            : "flex min-h-12 w-full items-center gap-3 rounded-2xl px-4 text-sm font-semibold text-[var(--text-muted)] hover:bg-[var(--bg-card-elevated)]"
-        }
+        className="flex min-h-12 w-full items-center gap-3 rounded-2xl px-4 text-sm font-semibold text-[var(--text-muted)] hover:bg-[var(--bg-card-elevated)]"
       >
         Change username
       </button>
@@ -57,13 +53,7 @@ export function ChangeUsernamePanel({ compact = false }: { compact?: boolean }) 
   }
 
   return (
-    <div
-      className={
-        compact
-          ? "mt-2 space-y-2 rounded-xl border-2 border-[var(--border-card)] bg-[var(--bg-card)] p-3"
-          : "space-y-2 rounded-2xl border-2 border-[var(--border-card)] bg-[var(--bg-page)] p-3"
-      }
-    >
+    <div className="space-y-2 rounded-2xl border-2 border-[var(--border-card)] bg-[var(--bg-page)] p-3">
       <label className="block">
         <span className="mb-2 block text-xs font-bold uppercase tracking-wide text-[var(--text-muted)]">
           New username

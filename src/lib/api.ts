@@ -1,7 +1,6 @@
 import type {
   EarnedBadge,
   FavoriteSide,
-  GameData,
   LeaderboardEntry,
   PickSide,
   UserStats,
@@ -9,6 +8,8 @@ import type {
   WeekCompareResponse,
 } from "@shared/types";
 import type { BadgeChange, BadgeKind, BadgeRarity } from "@shared/badges";
+import type { BallotAnswers, BallotResponse } from "@shared/playoffBallot";
+import type { GameScoresResponse, GamesResponse } from "@shared/gameScores";
 
 const API_BASE = "/api";
 const TIMEOUT_MS = 10_000;
@@ -164,8 +165,17 @@ export async function apiGames(
   seasonType: number,
   week: number,
   signal?: AbortSignal,
-): Promise<{ games: GameData[]; source: string }> {
-  return request(`/games?seasonType=${seasonType}&week=${week}`, { signal });
+  fresh = false,
+): Promise<GamesResponse> {
+  return request(`/games?seasonType=${seasonType}&week=${week}${fresh ? "&fresh=1" : ""}`, { signal, credentials: "omit" });
+}
+
+export async function apiGameScores(
+  seasonType: number,
+  week: number,
+  signal?: AbortSignal,
+): Promise<GameScoresResponse> {
+  return request(`/games/scores?seasonType=${seasonType}&week=${week}`, { signal, credentials: "omit" });
 }
 
 /** Server-resolved current week (ESPN, or the DB when ESPN is down). */
@@ -213,6 +223,16 @@ export async function apiSavePick(body: SavePickBody): Promise<SavedPick | null>
   const side = p.pick === "favorite" || p.pick === "underdog" ? p.pick : null;
   const fav = res?.favoriteSide === "home" || res?.favoriteSide === "away" ? res.favoriteSide : undefined;
   return { pick: side, isConfidenceBet: p.isConfidenceBet, ...(fav && { favoriteSide: fav }) };
+}
+
+/* ───────────── Playoff ballot ───────────── */
+
+export async function apiBallot(signal?: AbortSignal): Promise<BallotResponse> {
+  return request("/ballot", { signal });
+}
+
+export async function apiSaveBallot(body: BallotAnswers): Promise<BallotResponse> {
+  return request("/ballot", { method: "POST", body: JSON.stringify(body) });
 }
 
 /* ───────────── Standings ───────────── */

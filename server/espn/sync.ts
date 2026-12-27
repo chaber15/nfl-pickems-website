@@ -5,6 +5,7 @@ import {
   fetchCurrentScoreboard,
   applyAtsToGame,
   type ScoreboardOptions,
+  type ScoreboardResult,
 } from "../../shared/espnClient";
 import {
   computeLineLockAt,
@@ -16,6 +17,8 @@ import {
   snapshotLine,
   type LineSnapshot,
 } from "../../shared/lineLock";
+import { closeToHalfEnd } from "../../shared/liveClock";
+import { isPostponed } from "../../shared/gameStatus";
 import { computeAtsResult } from "../../shared/scoring";
 import type { AtsResult, GameData } from "../../shared/types";
 import { sortGamesLiveFirstThenChronological } from "../../shared/gameOrder";
@@ -24,7 +27,7 @@ import { isValidPickemsWeek, phaseFor } from "../../shared/weekUtils";
 type GameRow = typeof schema.games.$inferSelect;
 
 /** Don't hit ESPN on every page load while games are live. */
-export const READ_REFRESH_MIN_MS = 5 * 60 * 1000;
+export const READ_REFRESH_MIN_MS = 10_000;
 /** Read-triggered sync starts this long before a kickoff. */
 export const READ_SYNC_KICKOFF_LEAD_MS = 10 * 60 * 1000;
 /**
@@ -305,6 +308,8 @@ export type SyncEspnWeekOptions = {
   readPath?: boolean;
   /** Total odds-fallback budget in ms, forwarded to the scoreboard fetch. */
   oddsDeadlineMs?: number;
+  /** Retain the fetched board for a scores-only response if bootstrap writes fail. */
+  onBoard?: (board: ScoreboardResult) => void;
 };
 
 export async function syncEspnWeek(seasonType?: number, week?: number, syncOpts: SyncEspnWeekOptions = {}) {
@@ -323,8 +328,9 @@ export async function syncEspnWeek(seasonType?: number, week?: number, syncOpts:
   };
   const opts: ScoreboardOptions = {
     oddsDeadlineMs: syncOpts.oddsDeadlineMs,
+    timeoutMs: syncOpts.readPath ? 2500 : undefined,
     skipOddsFallback: async (events) => {
-      await loadExisting(events.map((e) => e.eventId));
+      if (!syncOpts.readPath) await loadExisting(events.map((e) => e.eventId));
       if (!isPastLineLock(computeLineLockAt(events.map((e) => e.kickoffAt)), now)) return new Set();
       // Lines are frozen after lock; the scheduler's post_lock_fill backfills any gaps.
       if (syncOpts.readPath) return new Set(events.map((e) => e.eventId));
@@ -343,6 +349,7 @@ export async function syncEspnWeek(seasonType?: number, week?: number, syncOpts:
     seasonType != null && week != null
       ? await fetchScoreboard(seasonType, week, opts)
       : await fetchCurrentScoreboard(opts);
+  syncOpts.onBoard?.(board);
   if (!loadedExisting) await loadExisting(board.games.map((g) => g.espnEventId));
 
   const lockAt = computeLineLockAt(board.games.map((g) => g.kickoffAt));
@@ -385,6 +392,9 @@ export async function syncEspnWeek(seasonType?: number, week?: number, syncOpts:
   for (const g of board.games) {
     try {
       const existing = existingByEvent.get(g.espnEventId);
+      // A slower full sync mustn't replace a more recent score or grade a partial final.
+      if (existing && existing.updatedAt > now) continue;
+      if (existing && g.status === "final" && (g.homeScore == null || g.awayScore == null)) continue;
       const existingSnap = existing ? existingLineSnapshot(existing) : null;
       const line = resolveLineFields(existingSnap, snapshotLine(g), pastLock);
       const state = mergeGameState(existing, g, line);
@@ -476,15 +486,23 @@ export function gameWriteStatements(
   existing: Pick<GameRow, "id" | "weekId" | "favoriteSide"> | undefined,
   values: typeof schema.games.$inferInsert,
 ) {
+  const movingWeek = existing && existing.weekId !== values.weekId;
+  const flipping = existing?.favoriteSide && shouldSwapPicksForFavoriteFlip(existing.favoriteSide, values.favoriteSide);
   const upsert = db
     .insert(schema.games)
     .values(values)
-    .onConflictDoUpdate({ target: schema.games.espnEventId, set: values });
+    .onConflictDoUpdate({
+      target: schema.games.espnEventId,
+      set: values,
+      // Reject older observations racing a live refresh. Week moves and line flips must
+      // always commit together with their companion pick mutations below.
+      setWhere: movingWeek || flipping ? undefined : sql`${schema.games.updatedAt} <= excluded.updated_at`,
+    });
   // ESPN moved the game to another week: its ★ no longer belongs to the week it was
   // placed in. Runs before the upsert (which moves week_id) and only while the stored row
   // is still in the old week, so a repeat sync is a no-op.
   const clearStars =
-    existing && existing.weekId !== values.weekId
+    movingWeek
       ? db
           .update(schema.picks)
           .set({ isConfidenceBet: false, updatedAt: sql`now()` })
@@ -495,7 +513,7 @@ export function gameWriteStatements(
             ),
           )
       : null;
-  if (!existing?.favoriteSide || !shouldSwapPicksForFavoriteFlip(existing.favoriteSide, values.favoriteSide)) {
+  if (!flipping) {
     return { clearStars, swap: null, upsert };
   }
   const swap = db
@@ -517,11 +535,11 @@ export async function getGamesForWeek(seasonType: number, weekNumber: number): P
   return (await getGamesAndSyncRows(seasonType, weekNumber)).games;
 }
 
-/** Games for a week plus the (status, kickoffAt, updatedAt) rows `shouldSyncWeekOnRead` needs — one query. */
+/** Keep the stored rows alongside the public view so a score refresh needs no extra lookups. */
 export async function getGamesAndSyncRows(
   seasonType: number,
   weekNumber: number,
-): Promise<{ games: GameData[]; syncRows: ReadSyncRow[] }> {
+): Promise<{ games: GameData[]; syncRows: GameRow[] }> {
   const db = getDb();
   const seasonId = await resolveActiveSeasonId();
   if (!seasonId) return { games: [], syncRows: [] };
@@ -541,33 +559,56 @@ export async function getGamesAndSyncRows(
 
   return {
     games: sortGamesLiveFirstThenChronological(rows.map(({ game, week }) => dbGameToGameData(game, week))),
-    syncRows: rows.map(({ game }) => ({
-      status: game.status,
-      kickoffAt: game.kickoffAt,
-      updatedAt: game.updatedAt,
-    })),
+    syncRows: rows.map(({ game }) => game),
   };
 }
 
-export type ReadSyncRow = { status: string; kickoffAt: Date; updatedAt: Date };
+export type ReadSyncRow = { status: string; kickoffAt: Date; updatedAt: Date } &
+  Partial<Pick<GameRow, "period" | "displayClock" | "statusDetail">>;
 
-/**
- * Pure decision for read-triggered sync (kickoff-aware, any day of the week):
- * - no rows yet → bootstrap;
- * - some game kicks off within 10 min (or already has) and isn't final → refresh,
- *   throttled to once per 5 min by the newest updated_at.
- */
+export function inScoreWindow(row: ReadSyncRow, now: number): boolean {
+  const kick = row.kickoffAt.getTime();
+  if (row.status === "scheduled" && isPostponed({ status: row.status, statusDetail: row.statusDetail })) return false;
+  return row.status !== "final" && kick <= now + READ_SYNC_KICKOFF_LEAD_MS && kick > now - STALE_UNFINISHED_MS;
+}
+
+export function scoreDue(row: ReadSyncRow, now: number): boolean {
+  const interval = closeToHalfEnd(row) ? 4000 : READ_REFRESH_MIN_MS;
+  return inScoreWindow(row, now) && now - row.updatedAt.getTime() >= interval;
+}
+
+/** A new timestamp on a different game mustn't mask a missing live event. */
 export function decideReadSync(rows: readonly ReadSyncRow[], now: Date): boolean {
-  if (rows.length === 0) return true;
-  const t = now.getTime();
-  const active = rows.some((r) => {
-    if (r.status === "final") return false;
-    const k = r.kickoffAt.getTime();
-    return k <= t + READ_SYNC_KICKOFF_LEAD_MS && k > t - STALE_UNFINISHED_MS;
-  });
-  if (!active) return false;
-  const newest = Math.max(...rows.map((r) => r.updatedAt.getTime()));
-  return t - newest >= READ_REFRESH_MIN_MS;
+  return rows.length === 0 || rows.some((r) => scoreDue(r, now.getTime()));
+}
+
+/** Only touch score fields for this week's active events. The hourly job owns full slate reconciliation. */
+export async function refreshScores(seasonType: number, week: number, rows: GameRow[]) {
+  const now = new Date();
+  const board = await fetchScoreboard(seasonType, week, { withOddsFallback: false, timeoutMs: 2000 });
+  const db = getDb();
+  const updates = [];
+  for (const row of rows) {
+    if (!scoreDue(row, now.getTime())) continue;
+    const game = board.games.find((g) => g.espnEventId === row.espnEventId);
+    if (!game || game.seasonType !== seasonType || game.weekNumber !== week) continue;
+    // A partial final would otherwise grade the last known live score and stop refreshes.
+    if (game.status !== "scheduled" && (game.awayScore == null || game.homeScore == null)) continue;
+    if (row.status === "in_progress" && game.status === "scheduled" && !isPostponed(game)) continue;
+    const state = mergeGameState(row, game, existingLineSnapshot(row));
+    updates.push(db.update(schema.games)
+      .set({ ...state, ...resolvePreOtScores(row, state), updatedAt: now })
+      .where(and(
+        eq(schema.games.id, row.id),
+        eq(schema.games.weekId, row.weekId),
+        eq(schema.games.status, row.status),
+        sql`${schema.games.updatedAt} < ${now.toISOString()}`,
+      )));
+  }
+  const [first, ...rest] = updates;
+  if (!first) throw new Error("ESPN omitted all active scores");
+  await db.batch([first, ...rest]);
+  return getGamesAndSyncRows(seasonType, week);
 }
 
 /** Whether a games GET should trigger ESPN sync on the request path. */
@@ -588,6 +629,9 @@ export async function shouldSyncWeekOnRead(
       status: schema.games.status,
       kickoffAt: schema.games.kickoffAt,
       updatedAt: schema.games.updatedAt,
+      period: schema.games.period,
+      displayClock: schema.games.displayClock,
+      statusDetail: schema.games.statusDetail,
     })
     .from(schema.games)
     .innerJoin(schema.weeks, eq(schema.games.weekId, schema.weeks.id))

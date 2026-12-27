@@ -15,6 +15,8 @@ import { ChangeUsernamePanel } from "./ChangeUsernamePanel";
 import { confirmSwitchUser } from "../lib/confirm";
 import { useIsDesktop } from "../lib/useMediaQuery";
 import { useWeekSearch } from "../lib/weekContext";
+import { useGames } from "../lib/gamesContext";
+import { constrainedStartup } from "../lib/startupNetwork";
 
 const links = [
   { to: "/", label: "Picks", icon: Football },
@@ -28,6 +30,8 @@ export function Sidebar() {
   const { user, logout } = useAuth();
   const isDesktop = useIsDesktop();
   const weekSearch = useWeekSearch();
+  const { loading, scoresOnly, error } = useGames();
+  const showStandings = isDesktop && (!constrainedStartup || (!loading && (!scoresOnly || !!error)));
 
   return (
     <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:border-r-2 lg:border-[var(--border-card)] lg:bg-[var(--sidebar-bg)] lg:px-4 lg:py-6">
@@ -74,8 +78,7 @@ export function Sidebar() {
         )}
       </nav>
 
-      {/* Only mount (and fetch) on desktop, where the sidebar is actually visible. */}
-      {isDesktop && <MiniWeeklyLeaderboard />}
+      {showStandings && <MiniWeeklyLeaderboard />}
 
       <div className="mt-auto space-y-2 pt-4">
         <ChangeUsernamePanel />

@@ -111,8 +111,8 @@ test("read sync: SNF past midnight still live → sync (throttled)", () => {
   const now = d("2026-11-02T05:30:00Z"); // Mon 12:30am EST
   const rows = [r("2026-11-02T01:20:00Z", "in_progress", "2026-11-02T05:20:00Z"), r("2026-11-01T18:00:00Z", "final", "2026-11-01T21:30:00Z")];
   assert.equal(decideReadSync(rows, now), true);
-  // Updated 2 minutes ago → throttled
-  const fresh = [r("2026-11-02T01:20:00Z", "in_progress", "2026-11-02T05:28:00Z")];
+  // Updated 5 seconds ago → throttled
+  const fresh = [r("2026-11-02T01:20:00Z", "in_progress", "2026-11-02T05:29:55Z")];
   assert.equal(decideReadSync(fresh, now), false);
 });
 
@@ -258,4 +258,12 @@ describe("gameWriteStatements (week move clears ★)", () => {
       fake.reset();
     }
   });
+});
+
+test("fresh or final siblings cannot hide an overdue game, and canceled games stop triggering reads", () => {
+  const now = d("2026-12-27T19:30:00Z");
+  const stale = r("2026-12-27T18:00:00Z", "in_progress", "2026-12-27T19:29:45Z");
+  const fresh = { ...stale, updatedAt: now };
+  assert.equal(decideReadSync([fresh, stale, { ...fresh, status: "final" }], now), true);
+  assert.equal(decideReadSync([{ ...stale, status: "scheduled", statusDetail: "Canceled" }], now), false);
 });

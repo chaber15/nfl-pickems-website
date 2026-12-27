@@ -3,6 +3,8 @@ dist
 .env
 .env.*
 !.env.example
+*.pem
+*.key
 .drizzle
 .DS_Store
 pixelated nfl logos

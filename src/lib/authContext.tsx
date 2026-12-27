@@ -103,6 +103,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [refreshSession]);
 
+  useEffect(() => {
+    if (!sessionError) return;
+    const reconnect = () => void refreshSession();
+    window.addEventListener("online", reconnect);
+    return () => window.removeEventListener("online", reconnect);
+  }, [sessionError, refreshSession]);
+
   const login = useCallback(
     async (name: string, opts?: { create?: boolean }) => {
       const { user: u, created } = await apiLogin(name.trim(), opts?.create ?? false);
